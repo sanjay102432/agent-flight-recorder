@@ -36,8 +36,13 @@ from .tools import SPECULATIVE_CLASSES, ToolRegistry
 
 @dataclass
 class StepPlan:
-    """What the agent did at one loop iteration, extracted from the trace."""
+    """One tool call (or LLM-only turn) extracted from the trace.
+
+    ``call_index`` distinguishes multiple tool calls that share one loop
+    ``step`` (parallel/multi-tool turns); 0 is the common single-call case.
+    """
     step: int
+    call_index: int = 0
     llm_response: Optional[str] = None
     tool: Optional[str] = None
     args: Optional[Dict[str, Any]] = None
@@ -46,8 +51,14 @@ class StepPlan:
     receipt: Optional[Dict[str, Any]] = None
     status: str = ""
 
+    @property
+    def label(self) -> str:
+        return step_label(self.step, self.call_index)
+
     def to_dict(self) -> Dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if v is not None}
+        d = {k: v for k, v in asdict(self).items() if v is not None}
+        d["label"] = self.label
+        return d
 
 
 @dataclass
@@ -58,12 +69,14 @@ class ReplayReport:
     tool_calls: int = 0
     verified_calls: int = 0
     deviations: int = 0
+    trace_ok: bool = True
     notes: List[str] = field(default_factory=list)
     plan: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return self.deviations == 0
+        # A clean plan inside an unclosed / headless trace is NOT a clean run.
+        return self.deviations == 0 and self.trace_ok
 
     def add_note(self, msg: str) -> None:
         self.notes.append(msg)
@@ -73,46 +86,76 @@ class ReplayReport:
             "session_id": self.session_id, "mode": self.mode,
             "steps": self.steps, "tool_calls": self.tool_calls,
             "verified_calls": self.verified_calls, "deviations": self.deviations,
-            "ok": self.ok, "notes": self.notes, "plan": self.plan,
+            "trace_ok": self.trace_ok, "ok": self.ok,
+            "notes": self.notes, "plan": self.plan,
         }
 
 
-def extract_plan(events: List[Event]) -> List[StepPlan]:
-    """Group a flat event list into per-step plans.
+def step_label(step: int, call_index: int = 0) -> str:
+    """Human label: ``2`` for the first call, ``2.2`` for a second call."""
+    return f"{step}.{call_index + 1}" if call_index else str(step)
 
-    Groups by ``payload.step``; the grouping must be complete: a step that
-    opened but never closed is reported, not silently dropped.
+
+def extract_plan(events: List[Event]) -> List[StepPlan]:
+    """Group a flat event list into one plan entry per tool call.
+
+    Multiple tool calls sharing the same ``payload.step`` are preserved in
+    event order and distinguished by ``call_index``.  An intent with no
+    result is kept as a broken entry rather than silently dropped.
     """
-    steps: Dict[int, StepPlan] = {}
-    last_intent: Dict[int, Tuple[str, Dict[str, Any]]] = {}
+    meta: Dict[int, Dict[str, Any]] = {}
+    calls: Dict[int, List[Dict[str, Any]]] = {}
+    pending: Dict[int, List[int]] = {}
+
+    def ensure(st: int) -> Dict[str, Any]:
+        return meta.setdefault(st, {"llm_response": None, "status": ""})
 
     for ev in events:
-        if ev.type in (STEP_START, STEP_END, LLM_RESPONSE, TOOL_RESULT, TOOL_INTENT):
-            st = int(ev.payload.get("step", -1))
-            plan = steps.setdefault(st, StepPlan(step=st))
-            if ev.type == STEP_END:
-                plan.status = ev.payload.get("status", "")
-            elif ev.type == LLM_RESPONSE:
-                plan.llm_response = ev.payload.get("response")
-            elif ev.type == TOOL_INTENT:
-                last_intent[st] = (ev.payload["tool"], ev.payload.get("args", {}))
-            elif ev.type == TOOL_RESULT:
-                plan.tool = ev.payload["tool"]
-                plan.args = ev.payload.get("args", {})
-                plan.result = ev.payload.get("result")
-                plan.ok = ev.payload.get("ok")
-                plan.receipt = ev.payload.get("receipt")
+        if ev.type not in (STEP_START, STEP_END, LLM_RESPONSE, TOOL_INTENT, TOOL_RESULT):
+            continue
+        st = int(ev.payload.get("step", -1))
+        m = ensure(st)
+        if ev.type == STEP_END:
+            m["status"] = ev.payload.get("status", "")
+        elif ev.type == LLM_RESPONSE:
+            m["llm_response"] = ev.payload.get("response")
+        elif ev.type == TOOL_INTENT:
+            idx = len(calls.setdefault(st, []))
+            calls[st].append({"intent": ev.payload, "result": None})
+            pending.setdefault(st, []).append(idx)
+        elif ev.type == TOOL_RESULT:
+            queue = pending.setdefault(st, [])
+            if queue:
+                idx = queue.pop(0)
+            else:
+                idx = len(calls.setdefault(st, []))
+                calls[st].append({"intent": None, "result": None})
+            calls[st][idx]["result"] = ev.payload
 
-    for st, plan in steps.items():
-        if plan.tool is None and st in last_intent:
-            plan.tool, plan.args = last_intent[st]
-            plan.result = None
-            plan.ok = None
-            plan.status = plan.status or "intent-no-result"
-    # the tool reference connecting intent->result is a *receipt contract*:
-    # if an intent exists with no result step, the trace is technically
-    # complete but the plan marks the break instead of papering over it.
-    out = [steps[k] for k in sorted(steps)]
+    out: List[StepPlan] = []
+    for st in sorted(meta):
+        m = meta[st]
+        step_calls = calls.get(st, [])
+        if not step_calls:
+            out.append(StepPlan(step=st, llm_response=m["llm_response"],
+                                status=m["status"]))
+            continue
+        for ci, call in enumerate(step_calls):
+            intent = call["intent"] or {}
+            res = call["result"] or {}
+            intent_only = bool(intent) and not bool(res)
+            out.append(StepPlan(
+                step=st,
+                call_index=ci,
+                llm_response=m["llm_response"] if ci == 0 else None,
+                tool=res.get("tool") or intent.get("tool"),
+                args=res.get("args") if res else (intent.get("args") if intent else None),
+                result=res.get("result") if res else None,
+                ok=res.get("ok") if res else None,
+                receipt=res.get("receipt") if res else None,
+                status=(m["status"] if ci == 0 else
+                        ("intent-no-result" if intent_only else m["status"])),
+            ))
     return out
 
 
@@ -146,8 +189,10 @@ def replay(trace_events: List[Event],
 
     started = [e for e in trace_events if e.type == RUN_START]
     if not started:
+        report.trace_ok = False
         report.add_note("trace has no run.start; refusing to rate it")
     elif not any(e.type == RUN_END for e in trace_events):
+        report.trace_ok = False
         report.add_note("trace has run.start but no run.end (interrupted run?)")
 
     for p in plan:
@@ -156,7 +201,7 @@ def replay(trace_events: List[Event],
         report.tool_calls += 1
         if p.receipt is None or p.ok is None:
             report.deviations += 1
-            report.add_note(f"step {p.step}: tool intent without recorded result")
+            report.add_note(f"step {p.label}: tool intent without recorded result")
             continue
 
         if mode == "verify" and p.tool in registry.tools:
@@ -168,16 +213,18 @@ def replay(trace_events: List[Event],
                     if not _same(now_result, p.result):
                         report.deviations += 1
                         report.add_note(
-                            f"step {p.step}: {p.tool} result drifted "
+                            f"step {p.label}: {p.tool} result drifted "
                             f"recorded={str(p.result)[:60]!r} now={str(now_result)[:60]!r}"
                         )
                     else:
                         report.verified_calls += 1
                 except Exception as exc:
                     report.deviations += 1
-                    report.add_note(f"step {p.step}: {p.tool} now raises {type(exc).__name__}: {exc}")
+                    report.add_note(f"step {p.label}: {p.tool} now raises {type(exc).__name__}: {exc}")
             else:
-                report.add_note(f"step {p.step}: {p.tool} is {spec.safety}; skipped verification by policy")
+                report.add_note(f"step {p.label}: {p.tool} is {spec.safety}; skipped verification by policy")
+        elif mode == "verify":
+            report.add_note(f"step {p.label}: {p.tool} is not in the verify registry; skipped")
 
     if mode == "verify" and registry is not None and workspace is None:
         report.add_note("note: verify mode allowed without workspace; fs tools are root-locked per registry")

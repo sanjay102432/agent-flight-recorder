@@ -1,24 +1,28 @@
 {
+  "accounting": "measured: net = saved - wasted - overhead",
   "hit_rate": 1.0,
   "hits": 1,
   "misses": 0,
   "mode": "live",
   "n": 1,
-  "net_ms": 2.21,
+  "net_ms": -8.04,
+  "overhead_ms": 11.05,
   "p_min": 0.5,
   "per_tool": {
     "fs.read": {
       "hit": 1.0,
       "miss": 0.0,
-      "saved_ms": 2.21,
+      "overhead_ms": 11.05,
+      "saved_ms": 3.01,
       "wasted_ms": 0.0
     }
   },
   "predicted_chance": 2,
   "predictor": "ngram-2",
   "refusals": [],
-  "saved_ms": 2.21,
+  "saved_ms": 3.01,
   "skipped": 1,
+  "unmeasured_misses": 0,
   "unresolved": [],
   "wasted_ms": 0.0
 }

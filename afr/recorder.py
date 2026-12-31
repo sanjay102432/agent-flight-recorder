@@ -54,6 +54,7 @@ class Recorder:
         self.policy = policy or {"version": 1}
         self.mode = "record"
         self._steps = 0
+        self._seen_steps: set = set()
         self._t0 = _now_ns()
 
     # ------------------------------------------------------------------ runs
@@ -78,9 +79,11 @@ class Recorder:
         return self.store.session_id
 
     def close_run(self, ok: bool = True, reason: str = "complete") -> None:
+        # ``close()`` appends the run.end event after this summary is built,
+        # so count it here: counts.events must equal manifest["events"].
         counts = {
             "steps": self._steps,
-            "events": len(self.store.read_events()),
+            "events": len(self.store.read_events()) + 1,
         }
         self.store.close({"ok": ok, "steps": self._steps, "reason": reason, "counts": counts})
 
@@ -179,6 +182,11 @@ class Recorder:
     # ------------------------------------------------------------------ steps
 
     def start_step(self, step: int) -> None:
+        # Count distinct step ids so the manifest summary reports the real
+        # number of steps (this used to stay 0 for every run).
+        if step not in self._seen_steps:
+            self._seen_steps.add(step)
+            self._steps = len(self._seen_steps)
         self.store.append(schema.STEP_START, {"step": step})
 
     def end_step(self, step: int, status: str = "ok") -> None:

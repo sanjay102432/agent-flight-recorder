@@ -17,10 +17,14 @@ all three render the same ``_assemble()`` digest.
 from __future__ import annotations
 
 import datetime as _dt
+import html as _html
 import json
 import os
+import re
 import webbrowser
 from typing import Any, Dict, List, Optional, Tuple
+
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 from .schema import (
     ERROR, LLM_RESPONSE, LLM_REQUEST, RUN_END, RUN_START, STEP_END,
@@ -54,6 +58,7 @@ _TEMPLATE = """<!doctype html>
           margin-top:8px; cursor:pointer }}
   .row:hover {{ border-color: var(--mut) }}
   .row.sel {{ border-color: var(--acc) }}
+  .err {{ color: var(--err) }}
 </style></head><body><div class="wrap">
 <h1>Agent flight report</h1>
 <p class="lawes">session <code>{session}</code> &middot; {created} &middot;
@@ -97,15 +102,25 @@ function inspect(ev, div) {{
   window.location.hash = ev.eid;
 }}
 const planEl = document.getElementById("plan");
+function addText(parent, tag, text, cls) {{
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  node.textContent = text == null ? "" : String(text);
+  parent.appendChild(node);
+  return node;
+}}
 TRACE.plan.forEach(p => {{
   const row = document.createElement("div");
   row.className = "row";
-  row.innerHTML = "<b>step " + p.step + "</b> &nbsp; <code>" + p.tool
-    + "</code> &nbsp; " + (p.ok ? "" : '<span style="color:#f85149">tool error</span> ')
-    + '<span class="lawes">' + (p.receipt && p.receipt.kind ? p.receipt.kind : "") + "</span>";
+  const label = p.call_index ? p.step + "." + (p.call_index + 1) : p.step;
+  addText(row, "b", "step " + label);
+  row.appendChild(document.createTextNode(" \\u00a0 "));
+  addText(row, "code", p.tool);
+  row.appendChild(document.createTextNode(" \\u00a0 "));
+  if (!p.ok) addText(row, "span", "tool error ", "err");
+  addText(row, "span", p.receipt && p.receipt.kind ? p.receipt.kind : "", "lawes");
   row.onclick = () => {{
-    const target = TRACE.events.find(e => e.step === p.step && e.kind === "tool" &&
-                                          e.ok === p.ok);
+    const target = TRACE.events.find(e => e.eid === p.eid);
     if (target) {{ window.location.hash = target.eid;
       document.getElementById("insp").textContent = JSON.stringify(target.json, null, 2); }}
   }};
@@ -116,15 +131,27 @@ TRACE.plan.forEach(p => {{
 """
 
 
+def _script_safe_json(obj: Any) -> str:
+    """JSON that cannot terminate the enclosing <script> element."""
+    raw = json.dumps(obj, ensure_ascii=True)
+    return (raw.replace("<", "\\u003c").replace(">", "\\u003e")
+               .replace("&", "\\u0026")
+               .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
 def build_report(events: List[Event], session_id: Optional[str] = None) -> str:
-    """Render a session to a self-contained HTML string."""
+    """Render a session to a self-contained HTML string.
+
+    All trace-derived text is escaped: the payload is script-safe JSON and
+    plan rows are built with ``textContent`` (never ``innerHTML``).
+    """
     plan, raw_t, t0 = _digest(events)
-    payload = json.dumps({"t0_NS": t0, "events": raw_t, "plan": plan}, ensure_ascii=True)
+    payload = _script_safe_json({"t0_NS": t0, "events": raw_t, "plan": plan})
     return _TEMPLATE.format(
-        session=session_id or _session(events),
-        created=_created(events),
+        session=_html.escape(session_id or _session(events)),
+        created=_html.escape(_created(events)),
         nevents=len(events),
-        verdict=_integrity(events),
+        verdict=_html.escape(_integrity(events)),
         payload=payload,
     )
 
@@ -190,11 +217,14 @@ def _digest(events: List[Event]) -> Tuple[List[Dict[str, Any]], List[Dict[str, A
             entry["dur_ms"] = round(ev.payload["duration_ns"] / 1e6, 2)
         raw_t.append(entry)
         if ev.type == TOOL_RESULT:
+            ci = sum(1 for p in plan if p["step"] == int(ev.payload["step"]))
             plan.append({
                 "step": int(ev.payload["step"]),
+                "call_index": ci,
                 "tool": ev.payload["tool"],
                 "receipt": ev.payload.get("receipt"),
                 "ok": ev.payload.get("ok"),
+                "eid": ev.eid,
             })
     return plan, raw_t, t0
 
@@ -235,15 +265,16 @@ def _assemble(events: List[Event]) -> Dict[str, Any]:
     summary = (run_end or {}).get("summary") or {}
 
     err_events = [e for e in events if e.type == ERROR]
-    intents: Dict[int, Dict[str, Any]] = {}
     requests: Dict[int, Dict[str, Any]] = {}
     responses: Dict[int, Dict[str, Any]] = {}
     statuses: Dict[int, str] = {}
-    results: Dict[int, Dict[str, Any]] = {}
+    calls: Dict[int, List[Dict[str, Any]]] = {}
+    pending_calls: Dict[int, List[int]] = {}
     files_read: List[str] = []
     files_written: List[Dict[str, Any]] = []
     commands: List[Dict[str, Any]] = []
     tool_time = 0.0
+    tool_calls_count = 0
     tool_errors: List[Dict[str, Any]] = []
 
     for ev in events:
@@ -254,11 +285,20 @@ def _assemble(events: List[Event]) -> Dict[str, Any]:
         elif ev.type == LLM_RESPONSE:
             responses[st] = ev.payload
         elif ev.type == TOOL_INTENT:
-            intents[st] = ev.payload
+            idx = len(calls.setdefault(st, []))
+            calls[st].append({"intent": ev.payload, "result": None})
+            pending_calls.setdefault(st, []).append(idx)
         elif ev.type == STEP_END:
             statuses[st] = ev.payload.get("status", "")
         elif ev.type == TOOL_RESULT:
-            results[st] = ev.payload
+            queue = pending_calls.setdefault(st, [])
+            if queue:
+                idx = queue.pop(0)
+            else:
+                idx = len(calls.setdefault(st, []))
+                calls[st].append({"intent": None, "result": None})
+            calls[st][idx]["result"] = ev.payload
+            tool_calls_count += 1
             tool_time += ev.payload.get("duration_ns", 0) / 1e6
             if ev.payload.get("ok") is False:
                 tool_errors.append({
@@ -288,33 +328,56 @@ def _assemble(events: List[Event]) -> Dict[str, Any]:
                 "message": e.payload.get("message")} for e in err_events] + tool_errors)
 
     steps: List[Dict[str, Any]] = []
-    for st in sorted(set(requests) | set(responses) | set(intents) | set(results) | set(statuses)):
-        if st is None:
-            continue
-        res = results.get(st) or {}
-        intent = intents.get(st) or {}
+    all_steps = (set(requests) | set(responses) | set(calls) | set(statuses))
+    for st in sorted(s for s in all_steps if s is not None):
         resp = responses.get(st) or {}
         req = requests.get(st) or {}
-        steps.append({
-            "step": st,
-            "status": statuses.get(st, "interrupted" if st not in results and st in intents else "no-step-end"),
-            "tool": res.get("tool") or intent.get("tool"),
-            "args": res.get("args") or intent.get("args") or {},
-            "safety": intent.get("safety") or res.get("receipt", {}).get("safety"),
-            "ok": res.get("ok"),
-            "receipt": res.get("receipt"),
-            "result_kind": res.get("result_kind"),
-            "result": res.get("result"),
-            "result_sha": res.get("result_sha"),
-            "dur_ms": round(res.get("duration_ns", 0) / 1e6, 2) if res else None,
-            "think": resp.get("response"),
-            "prompt_sha": req.get("prompt_sha"),
-            "provider": req.get("provider"),
-            "model": req.get("model"),
-            "tokens_in": resp.get("tokens_in"),
-            "tokens_out": resp.get("tokens_out"),
-            "intent_without_result": bool(intent) and not bool(res),
-        })
+        step_calls = calls.get(st, [])
+        if not step_calls:
+            steps.append({
+                "step": st, "call_index": 0, "label": str(st),
+                "status": statuses.get(st, "no-step-end"),
+                "tool": None, "args": {}, "safety": None,
+                "ok": None, "receipt": None, "result_kind": None,
+                "result": None, "result_sha": None, "dur_ms": None,
+                "think": resp.get("response"),
+                "prompt_sha": req.get("prompt_sha"),
+                "provider": req.get("provider"), "model": req.get("model"),
+                "tokens_in": resp.get("tokens_in"),
+                "tokens_out": resp.get("tokens_out"),
+                "intent_without_result": False,
+            })
+            continue
+        for ci, call in enumerate(step_calls):
+            res = call["result"] or {}
+            intent = call["intent"] or {}
+            has_res = bool(res)
+            has_intent = bool(intent)
+            steps.append({
+                "step": st,
+                "call_index": ci,
+                "label": (f"{st}.{ci + 1}" if len(step_calls) > 1 else str(st)),
+                "status": statuses.get(
+                    st, "interrupted" if has_intent and not has_res else "no-step-end"),
+                "tool": res.get("tool") or intent.get("tool"),
+                "args": res.get("args") if has_res else (intent.get("args") or {}),
+                "safety": (intent.get("safety")
+                           or (res.get("receipt") or {}).get("safety")),
+                "ok": res.get("ok") if has_res else None,
+                "receipt": res.get("receipt") if has_res else None,
+                "result_kind": res.get("result_kind") if has_res else None,
+                "result": res.get("result") if has_res else None,
+                "result_sha": res.get("result_sha") if has_res else None,
+                "dur_ms": (round(res.get("duration_ns", 0) / 1e6, 2)
+                           if has_res and res.get("duration_ns") is not None else None),
+                "think": resp.get("response") if ci == 0 else None,
+                "prompt_sha": req.get("prompt_sha") if ci == 0 else None,
+                "provider": req.get("provider") if ci == 0 else None,
+                "model": req.get("model") if ci == 0 else None,
+                "tokens_in": resp.get("tokens_in") if ci == 0 else None,
+                "tokens_out": resp.get("tokens_out") if ci == 0 else None,
+                "intent_without_result": has_intent and not has_res,
+            })
 
     uniq_read = []
     for p in files_read:
@@ -336,7 +399,7 @@ def _assemble(events: List[Event]) -> Dict[str, Any]:
         "reason": summary.get("reason", ""),
         "steps": steps,
         "llm_turns": len(responses),
-        "tool_calls": len(results),
+        "tool_calls": tool_calls_count,
         "tool_time_ms": round(tool_time, 2),
         "files_read": uniq_read,
         "files_written": files_written,
@@ -346,10 +409,15 @@ def _assemble(events: List[Event]) -> Dict[str, Any]:
 
 
 def _short(text: Any, n: int = 64) -> str:
-    """One-line, truncated preview of any value (for tables/terminals)."""
+    """One-line, truncated preview of any value (for tables/terminals).
+
+    Control bytes (including ANSI escapes) are removed so untrusted model or
+    tool output cannot rewrite the terminal or falsify report lines.
+    """
     if text is None:
         return ""
     s = text if isinstance(text, str) else repr(text)
+    s = _CONTROL_RE.sub("", s)
     s = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "").replace("\t", " ")
     if len(s) > n:
         s = s[: n - 3].rstrip() + "..."
@@ -434,11 +502,11 @@ def build_terminal_report(events: List[Event], session_id: Optional[str] = None)
     L.append(SUB)
     for s in d["steps"]:
         if s["tool"] is None:
-            L.append(f" step {s['step']}  [DONE]     no tool call -- model reply: "
+            L.append(f" step {s.get('label', s['step'])}  [DONE]     no tool call -- model reply: "
                      f"{_short(s['think'] or '', 60)!r}")
             continue
         if s.get("intent_without_result"):
-            L.append(f" step {s['step']}  [BROKEN]   {s['tool']} -- intent recorded, result missing")
+            L.append(f" step {s.get('label', s['step'])}  [BROKEN]   {s['tool']} -- intent recorded, result missing")
             if s["args"]:
                 L.append(f"             args     {_short(_flatten(s['args']), 64)}")
             continue
@@ -449,7 +517,7 @@ def build_terminal_report(events: List[Event], session_id: Optional[str] = None)
         if s["ok"] is False:
             tag = "ERROR   "
         dur = f"{s['dur_ms']:.1f} ms" if s["dur_ms"] is not None else "n/a"
-        L.append(f" step {s['step']}  [{tag}] {s['tool']}   ({safety}, {dur})")
+        L.append(f" step {s.get('label', s['step'])}  [{tag}] {s['tool']}   ({safety}, {dur})")
         if s["args"]:
             L.append(f"             args     {_short(_flatten(s['args']), 62)}")
         if s["ok"] is False:
@@ -493,7 +561,11 @@ def build_terminal_report(events: List[Event], session_id: Optional[str] = None)
 
 def _md_cell(text: Any, n: int = 72) -> str:
     s = _flatten(text) if not isinstance(text, str) else str(text)
-    s = s.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("\r", "")
+    s = _CONTROL_RE.sub("", s).replace("\r", "")
+    # Backticks would break out of the surrounding Markdown code span; pipes
+    # and newlines would break the table.
+    s = (s.replace("\\", "\\\\").replace("|", "\\|").replace("`", "'")
+          .replace("\n", " "))
     if len(s) > n:
         s = s[: n - 3].rstrip() + "..."
     return s
@@ -545,11 +617,11 @@ def build_markdown_report(events: List[Event], session_id: Optional[str] = None,
     L.append("| --- | --- | --- | --- | --- | --- | --- |")
     for s in d["steps"]:
         if s["tool"] is None:
-            L.append(f"| {s['step']} | -- | -- | -- | model replied "
+            L.append(f"| {s.get('label', s['step'])} | -- | -- | -- | model replied "
                      f"`{_md_cell(s['think'] or '', 40)}` | -- | DONE |")
             continue
         if s.get("intent_without_result"):
-            L.append(f"| {s['step']} | `{_md_cell(s['tool'])}` | {_md_cell(_flatten(s['args']))} "
+            L.append(f"| {s.get('label', s['step'])} | `{_md_cell(s['tool'])}` | {_md_cell(_flatten(s['args']))} "
                      f"| -- | -- | -- | **BROKEN** (intent without result) |")
             continue
         cls = f"`{_md_cell(s['tool'])}` ({s.get('safety') or '?'})"
@@ -562,7 +634,7 @@ def build_markdown_report(events: List[Event], session_id: Optional[str] = None,
             verdict = "WRITE" if (s.get("safety") or "") == "write" else "OK"
             touched = _md_cell(_receipt_phrase(s["receipt"]))
             result = f"`{_md_cell(s['result'], 56)}`"
-        L.append(f"| {s['step']} | {cls} | {_md_cell(_flatten(s['args']))} | {touched} "
+        L.append(f"| {s.get('label', s['step'])} | {cls} | {_md_cell(_flatten(s['args']))} | {touched} "
                  f"| {result} | {took} | {verdict} |")
     L.append("")
 

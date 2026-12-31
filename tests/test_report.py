@@ -116,3 +116,41 @@ def test_terminal_report_of_failed_session_shows_the_error(recorded_failure):
     assert "[ERROR   ]" in term
     assert "FileNotFoundError" in term
     assert "ERRORS" in term
+
+
+def test_html_report_cannot_be_broken_out_of_by_trace_content():
+    from afr.schema import Event, LLM_RESPONSE
+    payload = "</script><script>alert(1)</script>"
+    ev = Event(type=LLM_RESPONSE, ts_ns=1, eid="e000001", run_id="r0",
+               session_id="s", payload={"step": 1, "response": payload})
+    html = build_report([ev])
+    assert "</script><script>alert(1)</script>" not in html
+    m = re.search(r"const TRACE = (\{.*?\});", html, re.S)
+    parsed = json.loads(m.group(1))
+    assert parsed["events"][0]["json"]["payload"]["response"] == payload
+
+
+def test_terminal_report_strips_escape_control_bytes(recorded_session):
+    store, _rec, _ws = recorded_session
+    events = store.read_events()
+    for ev in events:
+        if ev.type == "llm.response":
+            ev.payload["response"] = "ok\x1b[31mRED"
+    term = build_terminal_report(events)
+    assert "\x1b" not in term
+
+
+def test_multiple_calls_in_one_step_show_in_report(recorder):
+    rec = recorder
+    rec.open_run()
+    rec.start_step(1)
+    rec.tool_call(1, "fs.read", {"rel_path": "notes.txt"})
+    rec.tool_call(1, "fs.read", {"rel_path": "changelog.md"})
+    rec.end_step(1, status="ok")
+    rec.close_run(True, reason="done")
+    events = rec.store.read_events()
+    term = build_terminal_report(events)
+    md = build_markdown_report(events)
+    assert "step 1.1" in term and "step 1.2" in term
+    assert "| 1.2 |" in md
+    assert "2 calls" in term

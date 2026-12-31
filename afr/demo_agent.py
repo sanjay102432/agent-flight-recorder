@@ -115,8 +115,8 @@ class DemoAgent:
             rec.end_step(step, status="ok")
             outcome["steps"] = step
 
-        outcome["final"] = "(max_steps reached)"
-        rec.close_run(ok=True, reason="max_steps reached")
+        outcome.update(ok=False, final="(max_steps reached)")
+        rec.close_run(ok=False, reason="max_steps reached")
         return outcome
 
     def _build_prompt(self, task: str, step: int) -> str:

@@ -49,12 +49,18 @@ def _short_hash(text: str, n: int = 12) -> str:
 class TraceStore:
     """Owns one session directory; densifies validation, sequencing, chaining."""
 
-    def __init__(self, root: str, session_id: Optional[str] = None) -> None:
+    def __init__(self, root: str, session_id: Optional[str] = None,
+                 create: bool = True) -> None:
         self.root = os.path.abspath(root)
-        os.makedirs(self.root, exist_ok=True)
         self.session_id = session_id or _new_session_id()
         self.dir = os.path.join(self.root, self.session_id)
-        os.makedirs(self.dir, exist_ok=True)
+        if create:
+            os.makedirs(self.root, exist_ok=True)
+            os.makedirs(self.dir, exist_ok=True)
+        elif not session_id or not os.path.isdir(self.dir):
+            raise FileNotFoundError(
+                f"session directory not found: {self.dir} (read-only open)"
+            )
         self.trace_path = os.path.join(self.dir, "trace.jsonl")
         self.manifest_path = os.path.join(self.dir, "manifest.json")
         self.closed = False
@@ -169,26 +175,69 @@ class TraceStore:
 
     # -- verification --------------------------------------------------------
 
+    def _verify_prev_hash_chain(self) -> bool:
+        """Verify every ``prev_line_hash`` against the exact preceding bytes.
+
+        ``prev_line_hash`` is the running content digest *before* the line was
+        appended (first 16 hex chars).  Recomputing it from the raw prefix
+        proves line ordering and catches edits, insertions and deletions even
+        when line numbers/ids were left untouched.
+        """
+        if not os.path.exists(self.trace_path):
+            return False
+        prefix = b""
+        try:
+            with open(self.trace_path, "rb") as f:
+                raw_lines = f.readlines()
+        except OSError:
+            return False
+        for raw in raw_lines:
+            if not raw.strip():
+                # Blank lines are not events, but they still move the digest.
+                prefix += raw
+                continue
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return False
+            expected = hashlib.sha256(prefix).hexdigest()[:16] if prefix else None
+            if rec.get("prev_line_hash") != expected:
+                return False
+            prefix += raw
+        return bool(raw_lines)
+
     def verify_integrity(self) -> Dict[str, Any]:
-        """Three checks, each catching a differently-shaped attack:
-          1. monotonic: events in time order (deletion reinsertion breaks it)
-          2. chain: recomputed content digest == manifest value
-          3. complete: manifest says the trace closed cleanly
+        """Fail-closed integrity checks.
+
+        * monotonic timestamps
+        * per-line ``prev_line_hash`` linkage over the exact raw prefix
+        * whole-file digest matches a *present* manifest
+        * manifest event count matches the trace
+        * ``complete`` reports whether ``run.end`` was recorded (separate from
+          ``ok``: an interrupted session can be intact-but-incomplete)
         """
         events = self.read_events()
         monotonic = all(b.ts_ns >= a.ts_ns for a, b in zip(events, events[1:]))
+        manifest_present = os.path.exists(self.manifest_path)
         manifest: Dict[str, Any] = {}
-        if os.path.exists(self.manifest_path):
+        if manifest_present:
             with open(self.manifest_path, "r", encoding="utf-8") as f:
                 manifest = json.load(f)
         actual = self.read_last_chain_hash()
         expected = manifest.get("trace_content_hash")
-        chain_ok = (actual == expected) if (actual and expected) else True
+        # A missing manifest/trace never counts as clean.
+        chain_ok = bool(manifest_present and actual and expected and actual == expected)
+        prev_hash_ok = self._verify_prev_hash_chain()
+        manifest_events = manifest.get("events")
+        count_ok = isinstance(manifest_events, int) and manifest_events == len(events)
         return {
             "events": len(events),
             "monotonic_ts": monotonic,
+            "prev_hash_ok": prev_hash_ok,
             "chain_ok": chain_ok,
+            "manifest_present": manifest_present,
+            "count_ok": count_ok,
             "complete": bool(manifest.get("complete")),
-            "ok": monotonic and chain_ok,
+            "ok": monotonic and prev_hash_ok and chain_ok and count_ok,
             "manifest": manifest,
         }

@@ -1,18 +1,18 @@
 {
   "complete": true,
-  "created_utc": "2026-10-25T11:17:57",
+  "created_utc": "2026-12-31T07:51:15",
   "events": 18,
   "schema": "AFR-1",
   "schema_version": 1,
-  "session_id": "20261025-111757-be3f",
+  "session_id": "20261231-075115-74e6",
   "summary": {
     "counts": {
-      "events": 17,
-      "steps": 0
+      "events": 18,
+      "steps": 3
     },
     "ok": true,
     "reason": "agent declared done",
-    "steps": 0
+    "steps": 3
   },
-  "trace_content_hash": "2c851dd65371e914"
+  "trace_content_hash": "265039fab85ec48b"
 }

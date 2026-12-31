@@ -84,16 +84,25 @@ class ToolRegistry:
 
 
 def resolve_under_root(root: str, rel: str) -> str:
-    """Root and normalize a relative path; refuse anything escaping the root."""
+    """Resolve a relative path and refuse lexical or symlink escapes.
+
+    ``realpath`` resolves every existing symlink/junction in both the root
+    and the target, so a link inside the workspace cannot be used to read or
+    overwrite a file outside it.
+    """
     if not rel:
         raise ValueError("empty path")
     if os.path.isabs(rel):
         raise ValueError(f"path must be relative: {rel!r}")
-    norm = os.path.normpath(os.path.join(root, rel))
-    root_norm = os.path.normpath(root)
-    if os.path.commonpath([root_norm, norm]) != root_norm:
+    root_real = os.path.realpath(os.path.abspath(root))
+    target_real = os.path.realpath(os.path.join(root_real, rel))
+    try:
+        common = os.path.commonpath([root_real, target_real])
+    except ValueError as exc:  # different drive on Windows
+        raise ValueError(f"path escapes workspace: {rel!r}") from exc
+    if os.path.normcase(common) != os.path.normcase(root_real):
         raise ValueError(f"path escapes workspace: {rel!r}")
-    return norm
+    return target_real
 
 
 def fs_list(workspace: str):
@@ -144,11 +153,13 @@ def fs_write(workspace: str):
 
 
 def shell_run(workspace: str):
-    """Runs ONE shell command with cwd pinned to the sandbox.
+    """Run one shell command with cwd *set* to the workspace.
 
-    Receipt honesty: we record command + cwd + returncode. We do NOT claim
-    to know every file the command touched -- the environment diff does
-    that at run level. See README "Limits".
+    Important honesty: cwd is a starting directory, NOT a security sandbox.
+    The command can read/write anywhere the current user can and can reach
+    the network.  This tool is therefore classified ``write`` and is never
+    allowed to be prefetched.  Its receipt records command + cwd + returncode
+    only; it does not claim to know which files the command touched.
     """
     import subprocess
 
@@ -162,6 +173,7 @@ def shell_run(workspace: str):
             "cwd": workspace,
             "command": command,
             "returncode": proc.returncode,
+            "containment": "none",
         }
         out = proc.stdout.strip()
         err = proc.stderr.strip()
@@ -171,7 +183,11 @@ def shell_run(workspace: str):
 
 
 def make_tools(workspace: str) -> "ToolRegistry":
-    """The standard v1 toolset, each entry sandboxed to ``workspace``."""
+    """The standard v1 toolset.
+
+    ``fs.*`` tools are root-resolved (including symlinks) under ``workspace``.
+    ``shell`` starts in ``workspace`` but is not contained by it.
+    """
     reg = ToolRegistry(workspace)
     reg.register("fs.list", fs_list(workspace), READ_ONLY,
                  "List files in a folder relative to the workspace.", 'rel_dir="."')

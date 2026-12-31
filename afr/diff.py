@@ -29,13 +29,18 @@ from .schema import (
 
 @dataclass
 class StepDigest:
-    """Minimal fingerprint of one loop step, the atom the diff works on."""
+    """Minimal fingerprint of one tool call, the atom the diff works on."""
     step: int
     tool: Optional[str]
     args_sha: str
     result_sha: str
     ok: Optional[bool]
     response_sha: str = ""
+    call_index: int = 0
+
+    @property
+    def label(self) -> str:
+        return f"{self.step}.{self.call_index + 1}" if self.call_index else str(self.step)
 
     @property
     def sig(self) -> Optional[str]:
@@ -47,9 +52,10 @@ class StepDigest:
 
 
 def digest_steps(events: List[Event]) -> List[StepDigest]:
-    """Reduce an event list into a plain tool/result sequence of digests."""
+    """Reduce an event list into one digest per tool call, in event order."""
     latest_response: Dict[int, str] = {}
-    pending: Dict[int, StepDigest] = {}
+    calls: Dict[int, List[StepDigest]] = {}
+    pending: Dict[int, List[int]] = {}
 
     for ev in events:
         step = ev.payload.get("step")
@@ -59,28 +65,33 @@ def digest_steps(events: List[Event]) -> List[StepDigest]:
         if ev.type == LLM_RESPONSE:
             latest_response[step] = ev.payload.get("response_sha", "")
         elif ev.type == TOOL_INTENT:
-            d = StepDigest(
-                step=step, tool=ev.payload["tool"],
+            bucket = calls.setdefault(step, [])
+            idx = len(bucket)
+            bucket.append(StepDigest(
+                step=step, call_index=idx, tool=ev.payload["tool"],
                 args_sha=ev.payload.get("args_sha", ""),
                 result_sha="", ok=None,
                 response_sha=latest_response.get(step, ""),
-            )
-            pending[step] = d
+            ))
+            pending.setdefault(step, []).append(idx)
         elif ev.type == TOOL_RESULT:
-            d = pending.get(step)
-            if d is None:  # defensive: result without intent in a broken trace
-                d = StepDigest(step=step, tool=ev.payload.get("tool"),
-                               args_sha=text_sha256(repr(sorted((ev.payload.get("args") or {}).items()))),
-                               result_sha="", ok=None)
-                pending[step] = d
+            bucket = calls.setdefault(step, [])
+            queue = pending.setdefault(step, [])
+            if queue:
+                d = bucket[queue.pop(0)]
+            else:  # defensive: result without intent in a broken trace
+                idx = len(bucket)
+                d = StepDigest(
+                    step=step, call_index=idx, tool=ev.payload.get("tool"),
+                    args_sha=text_sha256(repr(sorted((ev.payload.get("args") or {}).items()))),
+                    result_sha="", ok=None)
+                bucket.append(d)
             d.tool = ev.payload["tool"]
             d.result_sha = ev.payload.get("result_sha", "")
             d.ok = ev.payload.get("ok")
-        elif ev.type == STEP_START:
-            pending.setdefault(step, StepDigest(step=step, tool=None, args_sha="", result_sha="", ok=None))
 
-    dump = [d for d in pending.values() if d.tool is not None]
-    return sorted(dump, key=lambda d: d.step)
+    dump = [d for st in sorted(calls) for d in calls[st] if d.tool is not None]
+    return dump
 
 
 @dataclass
@@ -114,6 +125,10 @@ class TraceDiff:
             "kept_going": self.kept_going,
             "alignment": [
                 {"a": a.step if a else None, "b": b.step if b else None,
+                 "call_a": a.call_index if a else None,
+                 "call_b": b.call_index if b else None,
+                 "label_a": a.label if a else None,
+                 "label_b": b.label if b else None,
                  "tool": (a.tool if a else b.tool),
                  "same_args": (a.args_sha == b.args_sha if a and b else None),
                  "same_result": (a.result_sha == b.result_sha if a and b else None)}
@@ -127,9 +142,11 @@ class TraceDiff:
             f"plan similarity {self.similarity:.0%}  ({self.matches} aligned steps)",
         ]
         for d in self.arg_drifts:
-            lines.append(f"  arg drift   step {d['step_a']} vs {d['step_b']}. Tool {d['tool']}")
+            lines.append(f"  arg drift   step {d.get('label_a', d['step_a'])} vs "
+                         f"{d.get('label_b', d['step_b'])}. Tool {d['tool']}")
         for d in self.result_drifts:
-            lines.append(f"  result drift step {d['step_a']} vs {d['step_b']}")
+            lines.append(f"  result drift step {d.get('label_a', d['step_a'])} vs "
+                         f"{d.get('label_b', d['step_b'])}")
         for k in self.kept_going:
             lines.append(f"  extra steps in {self.session_b}: from step {k['from_step']}")
         if self.similarity == 1.0 and not self.arg_drifts and not self.result_drifts:
@@ -154,11 +171,13 @@ def diff_sessions(events_a: List[Event], events_b: List[Event],
                 if a.args_sha != b.args_sha:
                     td.arg_drifts.append({
                         "tool": a.tool, "step_a": a.step, "step_b": b.step,
+                        "label_a": a.label, "label_b": b.label,
                         "args_a_sha": a.args_sha, "args_b_sha": b.args_sha,
                     })
                 if a.result_sha != b.result_sha:
                     td.result_drifts.append({
                         "tool": a.tool, "step_a": a.step, "step_b": b.step,
+                        "label_a": a.label, "label_b": b.label,
                         "result_a_sha": a.result_sha, "result_b_sha": b.result_sha,
                     })
         elif op == "replace":
@@ -170,11 +189,13 @@ def diff_sessions(events_a: List[Event], events_b: List[Event],
                     if a.args_sha != b.args_sha:
                         td.arg_drifts.append({
                             "tool": a.tool, "step_a": a.step, "step_b": b.step,
+                            "label_a": a.label, "label_b": b.label,
                             "args_a_sha": a.args_sha, "args_b_sha": b.args_sha,
                         })
                     if a.result_sha != b.result_sha:
                         td.result_drifts.append({
                             "tool": a.tool, "step_a": a.step, "step_b": b.step,
+                            "label_a": a.label, "label_b": b.label,
                             "result_a_sha": a.result_sha, "result_b_sha": b.result_sha,
                         })
         elif op == "insert":
@@ -186,12 +207,19 @@ def diff_sessions(events_a: List[Event], events_b: List[Event],
 
     # "kept going": after the last matched step, session B did extra work --
     # a cheap but telling signal when comparing e.g. model versions.
+    last_shared_order = (0, -1)
     last_shared = 0
     for a, b in td.alignment:
         if a and b:
-            last_shared = max(last_shared, a.step, b.step)
+            for d in (a, b):
+                if (d.step, d.call_index) > last_shared_order:
+                    last_shared_order = (d.step, d.call_index)
+                    last_shared = d.step
     for d in db:
-        if d.step > last_shared:
-            td.kept_going.append({"from_step": last_shared, "extra_tool": d.tool})
+        if (d.step, d.call_index) > last_shared_order:
+            td.kept_going.append({
+                "from_step": last_shared, "extra_tool": d.tool,
+                "extra_label": d.label,
+            })
             break
     return td

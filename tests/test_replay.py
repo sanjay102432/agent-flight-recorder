@@ -44,6 +44,43 @@ def test_verify_skips_unsafe_tools_by_policy(recorded_session):
                for n in report.notes)
 
 
+def test_verify_reports_unknown_tool_instead_of_silently_skipping(recorded_session):
+    store, _rec, ws = recorded_session
+    registry = make_tools(ws)
+    # simulate the recorded tool no longer existing in this registry
+    registry.tools.pop("fs.write")
+    report = replay(store.read_events(), registry=registry, mode="verify", workspace=ws)
+    assert any("fs.write is not in the verify registry" in n for n in report.notes)
+
+
+def test_interrupted_trace_is_not_ok(store):
+    store.append("error", {"kind": "k", "message": "crash"})
+    report = replay(store.read_events(), mode="recorded")
+    assert report.deviations == 0
+    assert report.trace_ok is False
+    assert report.ok is False
+    assert any("no run.start" in n for n in report.notes)
+
+
+def test_multiple_tool_calls_in_one_step_are_preserved(recorder):
+    rec = recorder
+    rec.open_run()
+    rec.start_step(1)
+    rec.tool_call(1, "fs.read", {"rel_path": "notes.txt"})
+    rec.tool_call(1, "fs.read", {"rel_path": "changelog.md"})
+    rec.end_step(1, status="ok")
+    rec.close_run(True)
+    from afr.replay import extract_plan
+    plan = extract_plan(rec.store.read_events())
+    calls = [p for p in plan if p.tool is not None]
+    assert [(p.step, p.call_index, p.args["rel_path"]) for p in calls] == [
+        (1, 0, "notes.txt"), (1, 1, "changelog.md")]
+    assert calls[0].label == "1" and calls[1].label == "1.2"
+    rep = replay(rec.store.read_events(), mode="recorded")
+    assert rep.tool_calls == 2
+    assert rep.ok
+
+
 def test_replay_bad_mode_rejected(recorded_session):
     store, _rec, _ws = recorded_session
     import pytest

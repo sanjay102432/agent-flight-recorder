@@ -4,9 +4,11 @@
 
 It records two agent sessions (planner, auditor) in ./examples/trace,
 replays them, prices prefetch in both offline and live modes, diffs the
-two plans, captures integrity verdicts, and writes the flight report as
-markdown (examples/report-<session>.md) and HTML. Everything it prints is
-either a receipt, a lead-time number, or a diff -- no `trust me` sentences.
+two plans, captures integrity verdicts, writes the flight report as
+markdown (examples/report-<session>.md) and HTML, and renders the trace
+as a sequence diagram (examples/diagram-<session>.svg and .html).
+Everything it prints is either a receipt, a measured number, or a diff --
+no `trust me` sentences.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ sys.path.insert(0, REPO)
 from afr.cli import (
     cmd_diff, cmd_prefetch, cmd_replay, cmd_record, cmd_verify, cmd_view,
 )
+from afr.diagram import write_diagram
+from afr.store import TraceStore
 
 
 class Args:
@@ -79,13 +83,23 @@ def main() -> int:
     print("clearing previous demo outputs...")
     _fresh_slate([store, results_dir, wsA, wsB])
 
-    banner("1) record: the planner agent, twice (two workspaces, one system)")
-    cmd_record(Args(store=store, workspace=wsA, scenario="planner"))
-    cmd_record(Args(store=store, workspace=wsB, scenario="auditor"))
+    banner("1) record: two agents (planner + auditor) in two workspaces")
 
-    sessions = sorted(os.listdir(store))
-    a, b = sessions[-2], sessions[-1]
-    print(f"  (sessions: {a} | {b})")
+    def _record(**kwargs) -> str:
+        # Session ids embed a random suffix, so their sort order is not
+        # creation order. Capture the directory each call actually created.
+        before = set(os.listdir(store))
+        rc = cmd_record(Args(store=store, **kwargs))
+        if rc != 0:
+            raise SystemExit(rc)
+        created = set(os.listdir(store)) - before
+        if len(created) != 1:
+            raise RuntimeError(f"expected one new session, got {sorted(created)}")
+        return created.pop()
+
+    a = _record(workspace=wsA, scenario="planner")
+    b = _record(workspace=wsB, scenario="auditor")
+    print(f"  (sessions: planner={a} | auditor={b})")
 
     banner("2) replay: deterministic walk of the first session")
     rc = cmd_replay(Args(store=store, session=a))
@@ -98,12 +112,12 @@ def main() -> int:
     banner("4) integrity: tamper-evidence of the trace file")
     cmd_verify(Args(store=store, session=a))
 
-    banner("5) prefetch: offline ledger (no shadow execution)")
+    banner("5) prefetch: offline ledger (forecast only; no shadow execution)")
     cmd_prefetch(Args(store=store, session=a, workspace=wsA,
                       train=os.path.join(REPO, "results", "predictor.json"),
                       out=os.path.join(REPO, "results", "ledger-offline.json")))
 
-    banner("6) prefetch: LIVE ledger (each miss shadow-runs for real wasted_ms)")
+    banner("6) prefetch: LIVE ledger (shadow-executes predictions; measures overhead + wasted_ms)")
     cmd_prefetch(Args(store=store, session=b, workspace=wsB, live=True,
                       model_path=os.path.join(REPO, "results", "predictor.json"),
                       out=os.path.join(REPO, "results", "ledger-live.json")))
@@ -116,9 +130,20 @@ def main() -> int:
     html_out = os.path.join(REPO, "examples", f"report-{a}.html")
     cmd_view(Args(store=store, session=a, output=md_out, html=True, open_browser=False))
 
+    banner("9) diagram: turn the recorded run into SVG + standalone HTML")
+    events_a = TraceStore(store, a, create=False).read_events()
+    svg_out = os.path.join(REPO, "examples", f"diagram-{a}.svg")
+    diag_html = os.path.join(REPO, "examples", f"diagram-{a}.html")
+    write_diagram(events_a, svg_out)
+    write_diagram(events_a, diag_html)
+    print(f"  svg : {svg_out}")
+    print(f"  html: {diag_html}")
+
     banner(f"done in {time.perf_counter() - t0:.1f}s.  Reports written:")
     print(f"    {md_out}")
     print(f"    {html_out}")
+    print(f"    {svg_out}")
+    print(f"    {diag_html}")
     return 0
 
 

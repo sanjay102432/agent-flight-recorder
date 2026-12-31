@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight diagram - 20261231-075114-dec1</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#e2e8f0; color:#0f172a;
+          font: 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .top { max-width: 1500px; margin: 22px auto 0; padding: 0 18px;
+          display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; align-items:center; }
+  .brand { font-weight:800; letter-spacing:.02em; font-size:16px; }
+  .brand small { display:block; font-weight:500; color:#64748b; font-size:12px; }
+  .legend { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:5px 10px;
+           border:1px solid #cbd5e1; border-radius:999px; background:#f8fafc;
+           color:#334155; font-size:12px; }
+  .chip i { width:8px; height:8px; border-radius:50%; display:inline-block; }
+  .sheet { max-width: 1500px; margin: 14px auto 36px; padding: 0 18px; }
+  .canvas { background:#f8fafc; border:1px solid #cbd5e1; border-radius:16px;
+             box-shadow: 0 16px 40px rgba(15,23,42,.12); overflow:auto; }
+  .canvas svg { display:block; width:100%; height:auto; min-width: 1080px; }
+  footer { max-width: 1500px; margin: 0 auto 28px; padding: 0 18px;
+            color:#64748b; font-size:12px; }
+  @media print {
+    body { background:#fff; }
+    .top, footer { display:none; }
+    .sheet { margin:0; padding:0; max-width:none; }
+    .canvas { border:0; box-shadow:none; border-radius:0; overflow:visible; }
+    .canvas svg { min-width:0; }
+  }
+</style></head>
+<body>
+<header class="top">
+  <div class="brand">Agent Flight Recorder
+    <small>Trace-derived diagram &middot; 20261231-075114-dec1</small>
+  </div>
+  <div class="legend"><span class="chip"><i style="background:#4f46e5"></i>LLM turn</span><span class="chip"><i style="background:#0369a1"></i>tool call</span><span class="chip"><i style="background:#0e7490"></i>workspace effect</span><span class="chip"><i style="background:#059669"></i>ok return</span><span class="chip"><i style="background:#b45309"></i>write / shell</span><span class="chip"><i style="background:#dc2626"></i>error</span></div>
+</header>
+<main class="sheet"><div class="canvas"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1472" width="1480" height="1472" role="img" aria-label="Agent flight path diagram">
+<defs>
+<linearGradient id="accent" x1="0" x2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.08"/></filter>
+<marker id="arrow-llm" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4f46e5"/></marker>
+<marker id="arrow-call" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0369a1"/></marker>
+<marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#059669"/></marker>
+<marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#b45309"/></marker>
+<marker id="arrow-err" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626"/></marker>
+<marker id="arrow-effect" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0e7490"/></marker>
+</defs>
+<rect width="1480" height="1472" fill="#f8fafc"/>
+<rect width="1480" height="104" fill="#0f172a"/>
+<rect y="100" width="1480" height="4" fill="url(#accent)"/>
+<text x="48" y="33" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="2.2" fill="#93c5fd">TRACE-DERIVED SEQUENCE DIAGRAM</text>
+<text x="48" y="63" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="800" fill="#f8fafc">Agent Flight Recorder</text>
+<text x="48" y="85" font-family="Consolas, Menlo, monospace" font-size="12" fill="#94a3b8">session 20261231-075114-dec1  |  2026-12-31T07:51:14  |  demo (mock-scripted / mock-mini-1)</text>
+<rect x="1302" y="24" width="130" height="56" rx="10" fill="#1e293b" stroke="#334155"/>
+<text x="1367" y="42" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" fill="#94a3b8">WALL TIME</text>
+<text x="1367" y="65" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#f8fafc">0.42 s</text>
+<rect x="1162" y="24" width="130" height="56" rx="10" fill="#1e293b" stroke="#334155"/>
+<text x="1227" y="42" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" fill="#94a3b8">TOOL CALLS</text>
+<text x="1227" y="65" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#f8fafc">3</text>
+<rect x="1022" y="24" width="130" height="56" rx="10" fill="#1e293b" stroke="#334155"/>
+<text x="1087" y="42" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" fill="#94a3b8">STEPS</text>
+<text x="1087" y="65" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#f8fafc">4</text>
+<rect x="882" y="24" width="130" height="56" rx="10" fill="#1e293b" stroke="#334155"/>
+<text x="947" y="42" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" fill="#94a3b8">OUTCOME</text>
+<text x="947" y="65" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#34d399">OK</text>
+<line x1="170" y1="182" x2="170" y2="1300" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 6"/>
+<rect x="58" y="128" width="224" height="54" rx="13" fill="#1d4ed8" filter="url(#shadow)"/>
+<text x="170" y="152" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.2" fill="#ffffff">AGENT LOOP</text>
+<text x="170" y="170" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#e2e8f0">orchestration</text>
+<line x1="520" y1="182" x2="520" y2="1300" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 6"/>
+<rect x="408" y="128" width="224" height="54" rx="13" fill="#6d28d9" filter="url(#shadow)"/>
+<text x="520" y="152" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.2" fill="#ffffff">MODEL</text>
+<text x="520" y="170" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#e2e8f0">LLM turn</text>
+<line x1="870" y1="182" x2="870" y2="1300" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 6"/>
+<rect x="758" y="128" width="224" height="54" rx="13" fill="#0f766e" filter="url(#shadow)"/>
+<text x="870" y="152" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.2" fill="#ffffff">TOOLS</text>
+<text x="870" y="170" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#e2e8f0">registered calls</text>
+<line x1="1220" y1="182" x2="1220" y2="1300" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 6"/>
+<rect x="1108" y="128" width="224" height="54" rx="13" fill="#b45309" filter="url(#shadow)"/>
+<text x="1220" y="152" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.2" fill="#ffffff">WORKSPACE</text>
+<text x="1220" y="170" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#e2e8f0">files / shell / world</text>
+<line x1="136" y1="241" x2="1432" y2="241" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="48" y="229" width="78" height="24" rx="12" fill="#e0e7ff"/>
+<text x="87.0" y="245" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" letter-spacing="1.3" fill="#3730a3">STEP 1</text>
+<circle cx="180" cy="287" r="3.2" fill="#4f46e5"/>
+<line x1="180" y1="287" x2="510" y2="287" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="272" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">prompt - 392 chars</text>
+<text x="345.0" y="307" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">prompt_sha eefa3df17449dc7e</text>
+<circle cx="510" cy="341" r="3.2" fill="#4f46e5"/>
+<line x1="510" y1="341" x2="180" y2="341" stroke="#4f46e5" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="326" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">response - 95 chars</text>
+<text x="345.0" y="361" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">Looking at the workspace files first. ```json {&quot;t...</text>
+<circle cx="180" cy="395" r="3.2" fill="#0369a1"/>
+<line x1="180" y1="395" x2="860" y2="395" stroke="#0369a1" stroke-width="1.8" marker-end="url(#arrow-call)"/>
+<text x="520.0" y="380" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">fs.list</text>
+<text x="520.0" y="415" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">{rel_dir=.}</text>
+<circle cx="880" cy="449" r="3.2" fill="#0e7490"/>
+<line x1="880" y1="449" x2="1210" y2="449" stroke="#0e7490" stroke-width="1.8" marker-end="url(#arrow-effect)"/>
+<text x="1045.0" y="434" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">read 2 entries: .\changelog.md, .\notes.txt</text>
+<text x="1045.0" y="469" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">receipt: fs_read</text>
+<circle cx="860" cy="503" r="3.2" fill="#059669"/>
+<line x1="860" y1="503" x2="180" y2="503" stroke="#059669" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-ok)"/>
+<text x="520.0" y="488" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">ok - fs.list - 1.10 ms</text>
+<text x="520.0" y="523" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">changelog.md notes.txt</text>
+<line x1="136" y1="549" x2="1432" y2="549" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="48" y="537" width="78" height="24" rx="12" fill="#e0e7ff"/>
+<text x="87.0" y="553" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" letter-spacing="1.3" fill="#3730a3">STEP 2</text>
+<circle cx="180" cy="595" r="3.2" fill="#4f46e5"/>
+<line x1="180" y1="595" x2="510" y2="595" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="580" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">prompt - 485 chars</text>
+<text x="345.0" y="615" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">prompt_sha 2f9ce95a3078d327</text>
+<circle cx="510" cy="649" r="3.2" fill="#4f46e5"/>
+<line x1="510" y1="649" x2="180" y2="649" stroke="#4f46e5" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="634" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">response - 85 chars</text>
+<text x="345.0" y="669" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">Reading the notes. ```json {&quot;tool&quot;: &quot;fs.read&quot;, &quot;a...</text>
+<circle cx="180" cy="703" r="3.2" fill="#0369a1"/>
+<line x1="180" y1="703" x2="860" y2="703" stroke="#0369a1" stroke-width="1.8" marker-end="url(#arrow-call)"/>
+<text x="520.0" y="688" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">fs.read</text>
+<text x="520.0" y="723" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">{rel_path=notes.txt}</text>
+<circle cx="880" cy="757" r="3.2" fill="#0e7490"/>
+<line x1="880" y1="757" x2="1210" y2="757" stroke="#0e7490" stroke-width="1.8" marker-end="url(#arrow-effect)"/>
+<text x="1045.0" y="742" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">read notes.txt (111 bytes)</text>
+<text x="1045.0" y="777" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">receipt: fs_read</text>
+<circle cx="860" cy="811" r="3.2" fill="#059669"/>
+<line x1="860" y1="811" x2="180" y2="811" stroke="#059669" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-ok)"/>
+<text x="520.0" y="796" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">ok - fs.read - 3.89 ms</text>
+<text x="520.0" y="831" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">q3 dates: release candidate on 14 Aug, retro on 21 Aug. Owner: aasha. Reviewer: reserved for...</text>
+<line x1="136" y1="857" x2="1432" y2="857" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="48" y="845" width="78" height="24" rx="12" fill="#e0e7ff"/>
+<text x="87.0" y="861" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" letter-spacing="1.3" fill="#3730a3">STEP 3</text>
+<circle cx="180" cy="903" r="3.2" fill="#4f46e5"/>
+<line x1="180" y1="903" x2="510" y2="903" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="888" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">prompt - 579 chars</text>
+<text x="345.0" y="923" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">prompt_sha 400589984b1553b1</text>
+<circle cx="510" cy="957" r="3.2" fill="#4f46e5"/>
+<line x1="510" y1="957" x2="180" y2="957" stroke="#4f46e5" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="942" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">response - 136 chars</text>
+<text x="345.0" y="977" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">Plan time. ```json {&quot;tool&quot;: &quot;fs.write&quot;, &quot;args&quot;: {...</text>
+<circle cx="180" cy="1011" r="3.2" fill="#0369a1"/>
+<line x1="180" y1="1011" x2="860" y2="1011" stroke="#0369a1" stroke-width="1.8" marker-end="url(#arrow-call)"/>
+<text x="520.0" y="996" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">fs.write</text>
+<text x="520.0" y="1031" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">{rel_path=PLAN.md, text=# Plan - read notes - summarize - file plan}</text>
+<circle cx="880" cy="1065" r="3.2" fill="#b45309"/>
+<line x1="880" y1="1065" x2="1210" y2="1065" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-warn)"/>
+<text x="1045.0" y="1050" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">created PLAN.md (44 bytes)</text>
+<text x="1045.0" y="1085" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">receipt: fs_write</text>
+<circle cx="860" cy="1119" r="3.2" fill="#b45309"/>
+<line x1="860" y1="1119" x2="180" y2="1119" stroke="#b45309" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-warn)"/>
+<text x="520.0" y="1104" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">ok - fs.write - 2.66 ms</text>
+<text x="520.0" y="1139" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">wrote 44 chars to PLAN.md</text>
+<line x1="136" y1="1165" x2="1432" y2="1165" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="48" y="1153" width="78" height="24" rx="12" fill="#e0e7ff"/>
+<text x="87.0" y="1169" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" letter-spacing="1.3" fill="#3730a3">STEP 4</text>
+<circle cx="180" cy="1211" r="3.2" fill="#4f46e5"/>
+<line x1="180" y1="1211" x2="510" y2="1211" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="1196" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">prompt - 708 chars</text>
+<text x="345.0" y="1231" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">prompt_sha 79e7bb15b462610a</text>
+<circle cx="510" cy="1265" r="3.2" fill="#4f46e5"/>
+<line x1="510" y1="1265" x2="180" y2="1265" stroke="#4f46e5" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-llm)"/>
+<text x="345.0" y="1250" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">response - 4 chars</text>
+<text x="345.0" y="1285" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#475569">DONE</text>
+<rect x="48" y="1312" width="1384" height="116" rx="14" fill="#ffffff" stroke="#e2e8f0" filter="url(#shadow)"/>
+<rect x="48" y="1312" width="7" height="116" rx="3.5" fill="#34d399"/>
+<text x="76" y="1342" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" letter-spacing="1.6" fill="#64748b">RUN SUMMARY</text>
+<text x="76" y="1367" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#0f172a">OK - agent declared done</text>
+<text x="76" y="1389" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#475569">Side effects: read .\changelog.md, .\notes.txt, notes.txt; created PLAN.md (44 B)</text>
+<text x="76" y="1409" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#64748b">Trace: closed cleanly (run.end present)  |  Verify: python -m afr verify 20261231-075114-dec1</text>
+<text x="1408" y="1346" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.1" fill="#94a3b8">EVENTS</text>
+<text x="1408" y="1367" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#0f172a">24</text>
+<text x="1290" y="1346" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.1" fill="#94a3b8">TOOL TIME</text>
+<text x="1290" y="1367" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#0f172a">7.65 ms</text>
+<text x="1172" y="1346" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.1" fill="#94a3b8">DURATION</text>
+<text x="1172" y="1367" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#0f172a">0.42 s</text>
+</svg></div></main>
+<footer>Generated from trace events only. No calls were executed to build this diagram.</footer>
+</body></html>

@@ -1,4 +1,7 @@
 """Recorder tests: intent/result pairing, receipts, error-as-fact."""
+import json
+import os
+
 import pytest
 
 from afr.recorder import ToolExecutionError, parse_tool_call
@@ -39,6 +42,20 @@ def test_open_close_recorded(recorder):
     assert kinds[0] == RUN_START and kinds[-1] == RUN_END
 
 
+def test_close_run_summary_counts_real_steps_and_events(recorder):
+    """The manifest summary must not report steps=0 or omit run.end."""
+    recorder.open_run()
+    for step in (1, 2, 3):
+        recorder.start_step(step)
+        recorder.end_step(step)
+    recorder.close_run(ok=True, reason="done")
+    events = recorder.store.read_events()
+    manifest = json.load(open(recorder.store.manifest_path, encoding="utf-8"))
+    assert manifest["summary"]["steps"] == 3
+    assert manifest["summary"]["counts"]["steps"] == 3
+    assert manifest["summary"]["counts"]["events"] == len(events) == manifest["events"]
+
+
 # -- the error path ---------------------------------------------------------
 
 def test_tool_failure_recorded_then_raised(recorder):
@@ -61,6 +78,19 @@ def test_paths_cannot_escape_workspace(recorder, ws):
     for evil in ["..", "subdir/../../x.txt", "C:/Windows/evil.txt", "/abs/path"]:
         with pytest.raises((ToolExecutionError, ValueError, KeyError)):
             recorder.tool_call(1, "fs.read", {"rel_path": evil})
+
+
+def test_symlink_escape_is_refused(recorder, ws, tmp_path):
+    """A link inside the workspace must not expose a file outside it."""
+    secret = tmp_path / "outside-secret.txt"
+    secret.write_text("outside", encoding="utf-8")
+    link = os.path.join(ws, "escape-link.txt")
+    try:
+        os.symlink(str(secret), link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform/account")
+    with pytest.raises((ToolExecutionError, ValueError)):
+        recorder.tool_call(1, "fs.read", {"rel_path": "escape-link.txt"})
 
 
 def test_write_records_existed_before(recorder, ws, tmp_path):

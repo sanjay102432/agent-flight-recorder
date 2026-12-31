@@ -8,7 +8,8 @@ Three parts, in order:
  2. a shadow executor that runs taxonomy-safe tools against a point-in-time
     copy of the workspace,
  3. a cost model that grades every prediction honestly: hit rate, wasted
-    work, and the only number that matters -- ms saved vs ms wasted.
+    work, measured overhead, and the only number that matters --
+    saved_ms - wasted_ms - overhead_ms.
 
 The safety rule is absolute and enforced here, not in documentation:
 
@@ -30,21 +31,28 @@ Why a tool *factory* instead of tool objects?
     any tool's class, speculation is refused for that tool -- races between
     live re-registration and prefetch cannot flip policy silently.
 
-The cost model, applied per predicted call:
+The cost model, applied per predicted call (live mode):
 
-    HIT    the real call: agent runs tool产生了 SAME args as shadow
-           => saved_ms = the real call's own recorded duration
-              (the shadow result is what the agent would have gotten)
-    MISS   predicted tool X, agent called Y => wasted_ms = shadow time of X
-           measured for real in live mode, 0 in offline mode.
+    HIT    predicted tool + args match the real call, and the shadow run
+           succeeded
+           => saved_ms    = the real call's own recorded duration
+              overhead_ms = measured cost of producing that speculation
+                            (workspace copy + shadow execution)
+    MISS   wrong tool, wrong args, or failed shadow run
+           => wasted_ms   = measured cost of the useless speculation
 
-    net_ms    = saved_ms - wasted_ms      (the number to pay rent with)
-    hit_rate  = hits / (hits + misses)    (for humans)
+    net_ms    = saved_ms - wasted_ms - overhead_ms
+    hit_rate  = hits / (hits + misses)
+
+Offline mode (the default) is a *forecast*: tool names are compared to the
+recorded sequence and hit durations are summed, but nothing is executed, so
+overhead_ms = 0 and wasted_ms = 0. The ledger says so in ``accounting``.
 
 The ledger dump IS the artifact:
 
-    {"p_min": 0.5, "hit_rate": 0.62, "saved_ms": 18.7, "wasted_ms": 4.1,
-     "net_ms": 14.6, "per_tool": {...}}
+    {"mode": "live", "accounting": "measured: net = saved - wasted - overhead",
+     "p_min": 0.5, "hit_rate": 0.62, "saved_ms": 18.7, "wasted_ms": 4.1,
+     "overhead_ms": 6.3, "net_ms": 8.3, "per_tool": {...}}
 """
 
 from __future__ import annotations
@@ -202,6 +210,7 @@ class PrefetchEngine:
         self.tool_factory = tool_factory or make_tools
         if not (0.0 < p_min <= 1.0):
             raise ValueError(f"p_min must be in (0, 1], got {p_min!r}")
+        self._cache: Dict[str, "ShadowResult"] = {}
 
         # The allowlist is fixed at construction from the taxonomy. It is
         # deliberately immutable for the engine's lifetime.
@@ -246,9 +255,9 @@ class PrefetchEngine:
     def speculate(self, tool: str, args: Optional[Dict[str, Any]] = None) -> "ShadowResult":
         """Run ONE predicted call against a shadow copy of the workspace.
 
-        Returns a ShadowResult carrying the outcome + the time it cost.
-        The real workspace is untouched by construction (the tools' file
-        closures point at the shadow root, not the live one).
+        The timer covers the *entire* speculation cost: copying the workspace,
+        building the shadow registry, and executing the tool.  The real
+        workspace is untouched for factory-conforming tools.
         """
         if tool not in self.allowed:
             actual = self.registry.tools[tool].safety if tool in self.registry.tools else "unregistered"
@@ -257,94 +266,159 @@ class PrefetchEngine:
                 f"(allowed: {sorted(self.allowed)})"
             )
 
-        with ShadowWorkspace(self.workspace) as sh:
-            shadow_registry = self._shadow_registry(sh.root)
-            spec = shadow_registry.get(tool)
-            if spec.safety not in SPECULATIVE_CLASSES:       # re-check at run time
-                raise SpeculationRefused(f"late taxonomy check failed for {tool!r}")
-            t0 = time.perf_counter()
-            try:
+        t0 = time.perf_counter()
+        try:
+            with ShadowWorkspace(self.workspace) as sh:
+                shadow_registry = self._shadow_registry(sh.root)
+                spec = shadow_registry.get(tool)
+                if spec.safety not in SPECULATIVE_CLASSES:       # re-check at run time
+                    raise SpeculationRefused(f"late taxonomy check failed for {tool!r}")
                 out = spec.fn(**(args or {}))
                 result, receipt = out if isinstance(out, tuple) and len(out) == 2 else (_str(out), None)
-                sr = ShadowResult(tool=tool, ok=True, result=result, receipt=receipt)
-            except Exception as exc:
-                sr = ShadowResult(tool=tool, ok=False)
-                sr.error = f"{type(exc).__name__}: {exc}"
-            sr.duration_ms = (time.perf_counter() - t0) * 1000.0
-            return sr
+                sr = ShadowResult(tool=tool, ok=True, result=result, receipt=receipt,
+                                  args=dict(args or {}))
+        except SpeculationRefused:
+            raise
+        except Exception as exc:
+            sr = ShadowResult(tool=tool, ok=False, args=dict(args or {}))
+            sr.error = f"{type(exc).__name__}: {exc}"
+        sr.duration_ms = (time.perf_counter() - t0) * 1000.0
+        return sr
+
+    # -- live prefetch cache (agent integration) ------------------------------
+
+    @staticmethod
+    def _key(tool: str, args: Optional[Dict[str, Any]]) -> str:
+        return tool + "\x00" + json.dumps(args or {}, sort_keys=True,
+                                          separators=(",", ":"), default=str)
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+
+    def prefetch_next(self, history: List[str],
+                      args_by_tool: Optional[Dict[str, Dict[str, Any]]] = None
+                      ) -> Optional["ShadowResult"]:
+        """Predict the next safe tool, speculate it, and cache the result.
+
+        This is the actual integration seam for an agent loop: supply the
+        tool history so far and the best-known args per tool.  Later, call
+        :meth:`consume` with the tool + args the model actually chose.  A
+        cache hit lets the loop skip the real call.
+        """
+        guess = self.predict_next(history)
+        if guess is None:
+            self._cache.clear()
+            return None
+        tool, _p = guess
+        raw_args = (args_by_tool or {}).get(tool)
+        args = dict(raw_args) if isinstance(raw_args, dict) else {}
+        sr = self.speculate(tool, args)
+        self._cache = {self._key(tool, args): sr}
+        return sr
+
+    def consume(self, tool: str, args: Optional[Dict[str, Any]] = None
+                ) -> Optional["ShadowResult"]:
+        """Pop a cached speculation iff tool *and* args match exactly.
+
+        Any non-matching call discards the cache entry (a speculative result
+        for a different tool/args must never be silently reused).
+        """
+        sr = self._cache.pop(self._key(tool, args), None)
+        self._cache.clear()
+        return sr
 
     # -- evaluation ------------------------------------------------------------
 
     def evaluate(self, events: List[Event], live: bool = False) -> Dict[str, Any]:
         """Score predictions against what the trace says actually happened.
 
-        offline (default): pure accounting from the trace itself. Predicted
-        tools are compared to the recorded tool sequence; savings are the
-        recorded duration of the call that WAS made. No filesystem access.
+        offline (default): pure forecast from the trace. Tool names are
+        compared; ``saved_ms`` is the recorded latency of a matching call and
+        no prefetch overhead is measured (``overhead_ms = 0``). Fast, and
+        explicitly only an upper-bound estimate.
 
-        live: every miss ALSO gets shadow-executed (with the last-known
-        args for that tool, so the wasted time is the real cost of a
-        plausible speculation, not a failed one) and every hit is
-        re-executed to double-check against the recorded result. This is
-        the benchmark mode behind the published cost table.
+        live: simulates the real prefetch pipeline at every step. Each
+        prediction is shadow-executed with plausible args (taken from the
+        trace), timed from copy start to result, and then matched against the
+        actual call. A hit requires the same tool AND same args AND a
+        successful shadow run. Overhead paid on hits is reported separately in
+        ``overhead_ms``; wrong speculations land in ``wasted_ms``.
+
+            net_ms = saved_ms - wasted_ms - overhead_ms
         """
-        sequence = _tool_sequence(events)
-        results: Dict[str, Optional[Event]] = _results_by_index(events)
-        last_args: Dict[str, Dict[str, Any]] = _last_args(events)
+        seq_events = [ev for ev in events
+                      if ev.type == TOOL_RESULT and ev.payload.get("ok")]
+        sequence = [ev.payload["tool"] for ev in seq_events]
+        # ``given_args`` are the args an integrator would have to supply before
+        # the call (the predictor itself only predicts tool names). For a
+        # trace replay we use the trace's known args per tool as that oracle.
+        given_args: Dict[str, Dict[str, Any]] = _last_args(events)
+        if live:
+            self.clear_cache()
 
-        hits = misses = skipped = 0
-        saved = wasted = 0.0
-        per_tool: Dict[str, Dict[str, float]] = defaultdict(lambda: {"hit": 0.0, "miss": 0.0, "saved_ms": 0.0, "wasted_ms": 0.0})
+        hits = misses = skipped = unmeasured = 0
+        saved = wasted = overhead = 0.0
+        per_tool: Dict[str, Dict[str, float]] = defaultdict(
+            lambda: {"hit": 0.0, "miss": 0.0, "saved_ms": 0.0,
+                     "wasted_ms": 0.0, "overhead_ms": 0.0})
         refusals: List[str] = []
-        unresolved: List[int] = []
 
-        for idx, actual in enumerate(sequence):
+        for idx, actual_ev in enumerate(seq_events):
+            actual = sequence[idx]
             history = sequence[:idx]
             guess = self.predict_next(history)
             if guess is None:
                 skipped += 1
                 continue
-            tool, p = guess
+            tool, _p = guess
+            ev_dur = int(actual_ev.payload.get("duration_ns", 0)) / 1e6
 
-            if tool == actual:
-                ev = results[idx]
-                if ev is None:
-                    unresolved.append(idx)
-                    continue
-                dur = int(ev.payload.get("duration_ns", 0)) / 1e6
-                if live:
-                    # belt-and-braces: re-executing the hit in the shadow
-                    # and comparing costs extra time, so we do it only for
-                    # accounting honesty when a verify run asks for it --
-                    # the offline leg is the default.
-                    pass
-                hits += 1
-                saved += dur
-                per_tool[actual]["hit"] += 1
-                per_tool[actual]["saved_ms"] += dur
-                last_args[actual] = dict(ev.payload.get("args") or {})
-            else:
-                miss_cost = 0.0
-                if live:
-                    guess_args = last_args.get(tool)
-                    if guess_args is None:
-                        # no plausible args ever seen for this tool: any
-                        # shadow run would be meaningless, so we count the
-                        # miss but assign zero waste and say why.
-                        miss_cost = 0.0
-                    else:
-                        sr = self._safe_speculate(tool, guess_args)
-                        if sr is None:
-                            refusals.append(tool)
-                            skipped += 1
-                            continue
-                        miss_cost = sr.duration_ms
+            if not live:
+                # Cheap forecast: tool-name match only, no overhead measured.
+                if tool == actual:
+                    hits += 1
+                    saved += ev_dur
+                    per_tool[actual]["hit"] += 1
+                    per_tool[actual]["saved_ms"] += ev_dur
+                else:
+                    misses += 1
+                    per_tool[f"(predicted) {tool}"]["miss"] += 1
+                continue
+
+            guess_args = given_args.get(tool)
+            if guess_args is None:
+                # No plausible args -> no concrete prefetch can be performed.
                 misses += 1
-                wasted += miss_cost
+                unmeasured += 1
                 per_tool[f"(predicted) {tool}"]["miss"] += 1
-                per_tool[f"(predicted) {tool}"]["wasted_ms"] += miss_cost
+                continue
+            sr = self._safe_speculate(tool, guess_args)
+            if sr is None:
+                refusals.append(tool)
+                skipped += 1
+                continue
+            actual_args = dict(actual_ev.payload.get("args") or {})
+            matched = (tool == actual and sr.ok
+                       and self._key(tool, guess_args) == self._key(actual, actual_args))
+            if matched:
+                hits += 1
+                saved += ev_dur
+                overhead += sr.duration_ms
+                per_tool[actual]["hit"] += 1
+                per_tool[actual]["saved_ms"] += ev_dur
+                per_tool[actual]["overhead_ms"] += sr.duration_ms
+            else:
+                misses += 1
+                wasted += sr.duration_ms
+                per_tool[f"(predicted) {tool}"]["miss"] += 1
+                per_tool[f"(predicted) {tool}"]["wasted_ms"] += sr.duration_ms
 
         n = hits + misses
+        # Report net_ms from the rounded components so the published
+        # identity net = saved - wasted - overhead holds exactly on paper.
+        saved_r = round(saved, 2)
+        wasted_r = round(wasted, 2)
+        overhead_r = round(overhead, 2)
         ledger = {
             "mode": "live" if live else "offline",
             "predictor": self.predictor.predictor_id,
@@ -355,12 +429,18 @@ class PrefetchEngine:
             "hits": hits,
             "misses": misses,
             "hit_rate": round(hits / n, 3) if n else 0.0,
-            "saved_ms": round(saved, 2),
-            "wasted_ms": round(wasted, 2),
-            "net_ms": round(saved - wasted, 2),
-            "per_tool": {k: {kk: round(vv, 2) for kk, vv in d.items()} for k, d in per_tool.items()},
+            "saved_ms": saved_r,
+            "wasted_ms": wasted_r,
+            "overhead_ms": overhead_r,
+            "unmeasured_misses": unmeasured,
+            "net_ms": round(saved_r - wasted_r - overhead_r, 2),
+            "per_tool": {k: {kk: round(vv, 2) for kk, vv in d.items()}
+                         for k, d in per_tool.items()},
             "refusals": refusals,
-            "unresolved": unresolved,
+            "unresolved": [],
+            "accounting": ("measured: net = saved - wasted - overhead"
+                           if live else
+                           "forecast only: overhead not measured; net = saved - wasted"),
         }
         return ledger
 
@@ -413,11 +493,13 @@ def _str(out: Any) -> str:
 
 
 class ShadowResult:
-    def __init__(self, tool: str, ok: bool, result: Any = None, receipt: Any = None) -> None:
+    def __init__(self, tool: str, ok: bool, result: Any = None,
+                 receipt: Any = None, args: Optional[Dict[str, Any]] = None) -> None:
         self.tool = tool
         self.ok = ok
         self.result = result
         self.receipt = receipt
+        self.args = dict(args or {})
         self.error: Optional[str] = None
         self.duration_ms = 0.0
 

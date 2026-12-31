@@ -53,6 +53,19 @@ def test_identical_sessions_full_similarity(ws, tmp_path):
     assert td.arg_drifts == []
 
 
+def test_digest_keeps_multiple_calls_in_one_step(recorder):
+    rec = recorder
+    rec.open_run()
+    rec.start_step(1)
+    rec.tool_call(1, "fs.read", {"rel_path": "notes.txt"})
+    rec.tool_call(1, "fs.list", {"rel_dir": "."})
+    rec.end_step(1)
+    rec.close_run(True)
+    steps = digest_steps(rec.store.read_events())
+    assert [(s.step, s.call_index, s.label, s.tool) for s in steps] == [
+        (1, 0, "1", "fs.read"), (1, 1, "1.2", "fs.list")]
+
+
 def test_dict_output_schema(ws, tmp_path):
     a = _record(ws, str(tmp_path / "s"), "a", planner_script)
     b = _record(ws, str(tmp_path / "s"), "b", auditor_script)

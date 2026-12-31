@@ -1,27 +1,33 @@
 """Command line front door.
 
-    afr record [WORKSPACE]              record the demo agent on a workspace
-    afr view SESSION                    flight report on the terminal + a .md file
-    afr replay SESSION [--verify]       replay (or verify) a recorded session
-    afr prefetch SESSION --workspace W  price prefetch against the trace
-    afr diff SESSION_A SESSION_B        plan-diff two sessions
-    afr list                            list sessions in the trace store
-    afr verify SESSION                  integrity-check the trace file
+    flight AGENT                        test an agent end-to-end, write report
+    flight test AGENT [-o DIR]          same thing, with explicit options
+    flight record [WORKSPACE]           record the demo agent on a workspace
+    flight view SESSION                 flight report on the terminal + a .md file
+    flight replay SESSION [--verify]    replay (or verify) a recorded session
+    flight prefetch SESSION --workspace W  price prefetch against the trace
+    flight diff SESSION_A SESSION_B     plan-diff two sessions
+    flight list                         list sessions in the trace store
+    flight verify SESSION               integrity-check the trace file
+    flight diagram SESSION              trace/report -> SVG sequence diagram
 
-Identities: sessions are referenced by their id (directory name in
-trace_store/), which `afr list` prints in full. Prefixes work too.
-Every forensic command exits 0 on a clean verdict, non-zero otherwise.
+`afr` is an alias for the same CLI. Identities: sessions are referenced by
+their id (directory name in the trace store), which `flight list` prints in
+full; prefixes work too. Every forensic command exits 0 on a clean verdict,
+non-zero otherwise.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .diff import diff_sessions
+from .diagram import default_output, infer_format, resolve_events, write_diagram
 from .demo_agent import (
     DemoAgent, MockProvider,
     auditor_script, builder_script, failing_script, planner_script, build_workspace,
@@ -38,11 +44,12 @@ def _resolve_session(store_root: str, ref: str) -> Optional[str]:
     """Accept exact ids or unambiguous prefixes."""
     if not os.path.isdir(store_root):
         return None
-    candidates = sorted(d for d in os.listdir(store_root) if d.startswith(ref))
-    if len(candidates) == 1:
-        return candidates[0]
+    candidates = sorted(d for d in os.listdir(store_root)
+                        if d.startswith(ref) and os.path.isdir(os.path.join(store_root, d)))
     if ref in candidates:
         return ref
+    if len(candidates) == 1:
+        return candidates[0]
     return None
 
 
@@ -50,7 +57,7 @@ def _load(store_root: str, ref: str) -> Optional[List[Event]]:
     sid = _resolve_session(store_root, ref)
     if sid is None:
         return None
-    return TraceStore(store_root, sid).read_events()
+    return TraceStore(store_root, sid, create=False).read_events()
 
 
 def _print_json(data: Dict[str, Any]) -> None:
@@ -64,27 +71,36 @@ def _sane(text: str) -> str:
 
 DEFAULT_STORE = os.path.join(os.getcwd(), "trace_store")
 
+# The built-in scripted agents (one per bundled scenario).
+AGENTS = ("planner", "auditor", "builder", "failing")
+
 
 # ------------------------------------------------------------------- record
 
 
-def cmd_record(args: argparse.Namespace) -> int:
-    workspace = os.path.abspath(args.workspace or "workspace")   # safe default
-    store_root = args.store or DEFAULT_STORE
+def _record_run(workspace: str, store_root: str, scenario: str,
+                task: Optional[str] = None) -> Tuple[TraceStore, Dict[str, Any]]:
+    """Record one scripted agent run and return (store, outcome)."""
     build_workspace(workspace)
     registry = make_tools(workspace)
     provider = MockProvider({
         "planner": planner_script(), "auditor": auditor_script(),
         "builder": builder_script(), "failing": failing_script(),
-    }[args.scenario])
+    }[scenario])
     store = TraceStore(store_root)
     recorder = Recorder(
         store, registry,
         agent_meta={"name": "demo", "provider": provider.name,
-                    "model": provider.model, "scenario": args.scenario},
+                    "model": provider.model, "scenario": scenario},
     )
-    agent = DemoAgent(recorder, provider)
-    outcome = agent.run(args.task or f"scenario:{args.scenario}")
+    outcome = DemoAgent(recorder, provider).run(task or f"scenario:{scenario}")
+    return store, outcome
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    workspace = os.path.abspath(args.workspace or "workspace")   # safe default
+    store_root = args.store or DEFAULT_STORE
+    store, outcome = _record_run(workspace, store_root, args.scenario, args.task)
     sid = store.session_id
     print(f"recorded session {sid}")
     print(f"  scenario {args.scenario}  ok={outcome['ok']}  steps={outcome['steps']}")
@@ -92,10 +108,76 @@ def cmd_record(args: argparse.Namespace) -> int:
         print(f"  agent said: {_sane(outcome['final'].splitlines()[0][:120])}")
     print(f"  trace: {store.trace_path}")
     print("  next steps:")
-    print(f"    python -m afr view    {sid}    # flight report on the terminal + a .md file")
-    print(f"    python -m afr replay  {sid}    # re-walk the plan without re-running it")
-    print(f"    python -m afr verify  {sid}    # tamper-evidence check")
+    print(f"    flight view    {sid}    # flight report on the terminal + a .md file")
+    print(f"    flight replay  {sid}    # re-walk the plan without re-running it")
+    print(f"    flight verify  {sid}    # tamper-evidence check")
     return 0 if outcome["ok"] else 1
+
+
+# ----------------------------------------------------------- agent test
+
+
+def _agent_run_dir(root: str, agent: str) -> str:
+    """Create and return a fresh run folder under ``root``."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(root, f"{agent}-{stamp}")
+    path, n = base, 2
+    while os.path.exists(path):
+        path = f"{base}-{n}"
+        n += 1
+    os.makedirs(path)
+    return path
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    """One-command agent test: record, report, diagram, and integrity check.
+
+    Everything lands in one folder (default ``./workspace/<agent>-<stamp>/``):
+    the agent's workspace, its trace, ``report.md``, ``report.html``, and
+    ``diagram.svg``. Exits 0 only if the agent run succeeded and the trace
+    verified clean.
+    """
+    agent = args.agent
+    if agent not in AGENTS:
+        print(f"unknown agent {agent!r}; available agents: {', '.join(AGENTS)}",
+              file=sys.stderr)
+        return 2
+
+    if args.out:
+        run_dir = os.path.abspath(args.out)
+        os.makedirs(run_dir, exist_ok=True)
+    else:
+        run_dir = _agent_run_dir(os.path.abspath("workspace"), agent)
+
+    workspace = (os.path.abspath(args.workspace) if args.workspace
+                 else os.path.join(run_dir, "workspace"))
+    store_root = (os.path.abspath(args.store) if args.store
+                  else os.path.join(run_dir, "trace_store"))
+
+    store, outcome = _record_run(workspace, store_root, agent, args.task)
+    sid = store.session_id
+    events = TraceStore(store_root, sid, create=False).read_events()
+
+    report_md = os.path.join(run_dir, "report.md")
+    report_html = os.path.join(run_dir, "report.html")
+    diagram_svg = os.path.join(run_dir, "diagram.svg")
+    write_markdown_report(events, report_md, trace_path=store.trace_path)
+    write_report(events, report_html)
+    write_diagram(events, diagram_svg)
+    verdict = TraceStore(store_root, sid, create=False).verify_integrity()
+    integrity_ok = bool(verdict["ok"] and verdict["complete"])
+
+    print(build_terminal_report(events))
+    print()
+    print(f"flight test  agent={agent}  session={sid}  ok={bool(outcome.get('ok'))}")
+    print(f"  folder:    {run_dir}")
+    print(f"  report:    {report_md}")
+    print(f"  html:      {report_html}")
+    print(f"  diagram:   {diagram_svg}")
+    print(f"  trace:     {store.trace_path}")
+    print(f"  integrity: {'CLEAN' if integrity_ok else 'FAILED'}"
+          f"  (verify: flight verify {sid} --store {store_root})")
+    return 0 if (outcome.get("ok") and integrity_ok) else 1
 
 
 # ------------------------------------------------------------ replay/verify
@@ -126,6 +208,8 @@ def _print_replay_summary(report) -> None:
           f"re-checked {report.verified_calls} | deviations {report.deviations}")
     if report.ok:
         print("  verdict: CLEAN - the recorded plan replays exactly")
+    elif not report.trace_ok and report.deviations == 0:
+        print("  verdict: INCOMPLETE - the trace is not a closed run (missing run.start/run.end)")
     else:
         print(f"  verdict: DRIFT - {report.deviations} step(s) did not replay as recorded")
     for note in report.notes:
@@ -138,19 +222,30 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if sid is None:
         print(f"no session matches {args.session!r}", file=sys.stderr)
         return 2
-    verdict = TraceStore(args.store or DEFAULT_STORE, sid).verify_integrity()
+    verdict = TraceStore(args.store or DEFAULT_STORE, sid, create=False).verify_integrity()
     print(f"verify {sid}")
     print(f"  events {verdict['events']} | timestamps in order: {verdict['monotonic_ts']} "
-          f"| content hash matches manifest: {verdict['chain_ok']}")
+          f"| prev-hash chain: {verdict['prev_hash_ok']} "
+          f"| manifest digest: {verdict['chain_ok']} "
+          f"| event count: {verdict['count_ok']}")
     if verdict["ok"] and verdict["complete"]:
-        print("  verdict: CLEAN - the trace file is intact as recorded")
+        print("  verdict: CLEAN - trace, hash chain and manifest are consistent")
     elif verdict["ok"]:
-        print("  verdict: INTACT so far, but the session never closed (no run.end)")
+        print("  verdict: INCOMPLETE - intact so far, but the session never closed (no run.end)")
     else:
-        print("  verdict: TAMPERED - the file changed after the manifest recorded it")
+        reasons = []
+        if not verdict["monotonic_ts"]:
+            reasons.append("timestamps out of order")
+        if not verdict["prev_hash_ok"]:
+            reasons.append("prev_line_hash chain broken")
+        if not verdict["chain_ok"]:
+            reasons.append("trace/manifest digest mismatch or missing manifest")
+        if not verdict["count_ok"]:
+            reasons.append("event count differs from manifest")
+        print("  verdict: FAILED - " + "; ".join(reasons or ["integrity check failed"]))
     print()
     _print_json(verdict)
-    return 0 if verdict["ok"] else 1
+    return 0 if (verdict["ok"] and verdict["complete"]) else 1
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -158,8 +253,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     if not os.path.isdir(root):
         print("(no sessions yet -- try: afr record)")
         return 0
-    for sid in sorted(os.listdir(root)):
-        store = TraceStore(root, sid)
+    for sid in sorted(d for d in os.listdir(root)
+                      if os.path.isdir(os.path.join(root, d))):
+        try:
+            store = TraceStore(root, sid, create=False)
+        except FileNotFoundError:
+            continue
         events = store.read_events()
         n = len(events)
         done = "complete" if any(e.type == "run.end" for e in events) else "INTERRUPTED"
@@ -259,19 +358,71 @@ def cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ diagram
+
+
+def cmd_diagram(args: argparse.Namespace) -> int:
+    """Render a trace or HTML report as an SVG / Mermaid / HTML diagram."""
+    events = resolve_events(source=args.source, report=args.report,
+                            session=args.session, store=args.store)
+    fmt = infer_format(args.output, args.format)
+    out = args.output or default_output(events, args.report or args.source, fmt)
+    path = write_diagram(events, out, fmt=fmt)
+    print(f"diagram written: {path} ({fmt})")
+    if args.open:
+        import webbrowser
+        webbrowser.open("file://" + path.replace("\\", "/"))
+        print("opened diagram in your browser")
+    return 0
+
+
 # ------------------------------------------------------------------ wiring
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="afr", description="Agent Flight Recorder")
-    sub = p.add_subparsers(dest="cmd", required=True)
+def _prog_name() -> str:
+    base = os.path.splitext(os.path.basename(sys.argv[0] or ""))[0].lower()
+    return base if base in ("flight", "afr") else "flight"
+
+
+def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
+    prog = prog or _prog_name()
+    epilog = (
+        "quick start:\n"
+        f"  {prog} {AGENTS[0]:<10}  test the planner agent: records it and writes\n"
+        "                    report.md, report.html, diagram.svg, and the trace\n"
+        "                    into ./workspace/<agent>-<timestamp>/\n"
+        f"  {prog} test -h   options for the one-command agent test\n"
+        f"  {prog} -h        this help\n"
+        "\n"
+        "agents: " + ", ".join(AGENTS)
+    )
+    p = argparse.ArgumentParser(
+        prog=prog,
+        description="Agent Flight Recorder - record, replay, verify and report agent runs.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def store_arg(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--store", default=None, help="trace store root (default ./trace_store)")
 
+    t = sub.add_parser(
+        "test",
+        help="test an agent end-to-end: record, verify, report, and diagram in one folder",
+    )
+    store_arg(t)
+    t.add_argument("agent", help="agent to test: " + ", ".join(AGENTS))
+    t.add_argument("-o", "--out", default=None, metavar="DIR",
+                   help="output folder (default ./workspace/<agent>-<timestamp>/)")
+    t.add_argument("-w", "--workspace", default=None, metavar="DIR",
+                   help="agent workspace (default <out>/workspace)")
+    t.add_argument("--task", default=None)
+    t.set_defaults(fn=cmd_test)
+
     r = sub.add_parser("record", help="record the demo agent on a workspace")
     store_arg(r)
-    r.add_argument("workspace", nargs="?", default=None, help="sandbox workspace dir (created if missing)")
+    r.add_argument("workspace", nargs="?", default=None, help="workspace dir for the demo agent (created if missing)")
     r.add_argument("--scenario", default="planner", choices=["planner", "auditor", "builder", "failing"])
     r.add_argument("--task", default=None)
     r.set_defaults(fn=cmd_record)
@@ -297,7 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("session")
     pf.add_argument("--workspace", default=None)
     pf.add_argument("--p-min", type=float, default=0.5)
-    pf.add_argument("--live", action="store_true", help="shadow-run missed predictions for honest wasted_ms")
+    pf.add_argument("--live", action="store_true", help="shadow-execute predictions; measure overhead + wasted_ms")
     pf.add_argument("--train", default=None, metavar="MODEL.json", help="save the fitted predictor here")
     pf.add_argument("--model-path", default=None, metavar="MODEL.json", help="load a previously fitted predictor")
     pf.add_argument("--out", default=None, metavar="LEDGER.json", help="write the cost ledger")
@@ -319,10 +470,35 @@ def build_parser() -> argparse.ArgumentParser:
     vi.add_argument("--html", action="store_true", help="also write the self-contained HTML report")
     vi.add_argument("--open", action="store_true", help="also open the HTML report in your browser")
     vi.set_defaults(fn=cmd_view)
+
+    dg = sub.add_parser(
+        "diagram",
+        help="turn a trace, session, or HTML report into a sequence diagram")
+    store_arg(dg)
+    dg.add_argument("source", nargs="?", default=None,
+                    help="trace.jsonl, session directory, report.html, or session id")
+    dg.add_argument("--report", default=None,
+                    help="HTML report to read the embedded trace from")
+    dg.add_argument("--session", default=None, help="session id or prefix in --store")
+    dg.add_argument("-o", "--output", default=None,
+                    help="output path (.svg default, .mmd mermaid, .html page)")
+    dg.add_argument("--format", choices=["svg", "mermaid", "html"], default=None,
+                    help="override the output format inferred from --output")
+    dg.add_argument("--open", action="store_true", help="open the diagram in a browser")
+    dg.set_defaults(fn=cmd_diagram)
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    argv = list(argv)
+    if not argv:
+        build_parser().print_help()
+        return 0
+    # `flight planner` is shorthand for `flight test planner`.
+    if argv[0] in AGENTS:
+        argv = ["test"] + argv
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)

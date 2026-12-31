@@ -5,7 +5,14 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-trace_store/          # where the demo writes traces by default
+
+# Local state and generated outputs
+# trace_store/: where the demo writes traces by default
+# workspace/: default output folder of `flight <agent>`
+# results/agent-test-*: local live-test artifacts
+trace_store/
+workspace/
+results/agent-test-*
 .afr/
 *.tmp
 

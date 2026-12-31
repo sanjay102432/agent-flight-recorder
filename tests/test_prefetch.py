@@ -155,6 +155,47 @@ def test_live_ledger_counts_real_waste(ws, tmp_path):
     assert trained["saved_ms"] > 0
 
 
+def test_prefetch_next_caches_and_consume_requires_exact_args(recorded_session):
+    _store, _rec, ws = recorded_session
+    predictor = NGramPredictor()
+    for _ in range(10):
+        predictor.fit_tool_sequence(["fs.list", "fs.read"])
+    engine = PrefetchEngine(predictor, make_tools(ws), ws)
+    good = {"fs.read": {"rel_path": "notes.txt"}}
+    sr = engine.prefetch_next(["fs.list"], args_by_tool=good)
+    assert sr is not None and sr.ok and sr.result.startswith("q3 dates")
+    # wrong args must never reuse a speculation for different inputs
+    assert engine.consume("fs.read", {"rel_path": "changelog.md"}) is None
+    # cache was cleared by the mismatching consume
+    assert engine.consume("fs.read", {"rel_path": "notes.txt"}) is None
+
+    sr = engine.prefetch_next(["fs.list"], args_by_tool=good)
+    got = engine.consume("fs.read", {"rel_path": "notes.txt"})
+    assert got is sr and got.ok
+    assert engine.consume("fs.read", {"rel_path": "notes.txt"}) is None
+
+
+def test_live_ledger_measures_hit_overhead_and_subtracts_it(recorded_session):
+    store, _rec, ws = recorded_session
+    engine = PrefetchEngine(NGramPredictor.from_trace(store.read_events()),
+                            make_tools(ws), ws)
+    ledger = engine.evaluate(store.read_events(), live=True)
+    assert ledger["mode"] == "live"
+    assert ledger["hits"] >= 1
+    assert ledger["overhead_ms"] > 0          # copy + shadow execution was timed
+    assert ledger["net_ms"] == round(
+        ledger["saved_ms"] - ledger["wasted_ms"] - ledger["overhead_ms"], 2)
+
+
+def test_offline_ledger_is_explicitly_a_forecast(recorded_session):
+    store, _rec, ws = recorded_session
+    engine = PrefetchEngine(NGramPredictor.from_trace(store.read_events()),
+                            make_tools(ws), ws)
+    ledger = engine.evaluate(store.read_events(), live=False)
+    assert ledger["overhead_ms"] == 0
+    assert "forecast only" in ledger["accounting"]
+
+
 def test_ledger_is_serializable(recorded_session, tmp_path):
     store, _rec, ws = recorded_session
     events = store.read_events()
